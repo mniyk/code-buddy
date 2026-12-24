@@ -4,6 +4,7 @@ from pathlib import Path
 BASE_DIR = Path.home() / ".code-buddy"
 ORDERS_DIR = BASE_DIR / "orders"
 EXPLANATIONS_DIR = BASE_DIR / "explanations"
+QUESTIONS_DIR = BASE_DIR / "questions"
 
 
 def project_file(folder: Path, cwd: Path) -> Path:

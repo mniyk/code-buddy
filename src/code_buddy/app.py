@@ -8,7 +8,18 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Offset
-from textual.widgets import Footer, Input, Label, ListItem, ListView, Markdown, Static
+from textual.widgets import (
+    Footer,
+    Input,
+    Label,
+    ListItem,
+    ListView,
+    Markdown,
+    Rule,
+    Static,
+)
+
+from code_buddy import qa
 
 from code_buddy.explain import explain, key, load_explanations, save_explanations
 from code_buddy.functions import Function, find_functions
@@ -122,6 +133,7 @@ class CodeBuddyApp(App):
         self.current: Function | None = None
         self.explanations: dict[str, str] = {}
         self.explaining: set[str] = set()
+        self.questions: dict[str, list[tuple[str, str]]] = {}
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
@@ -142,6 +154,7 @@ class CodeBuddyApp(App):
     def on_mount(self) -> None:
         self.query_one("#question").focus()
         self.explanations = load_explanations(Path.cwd())
+        self.questions = qa.load_questions(Path.cwd())
         self.load_call_order()
 
     def action_reorder(self) -> None:
@@ -197,7 +210,18 @@ class CodeBuddyApp(App):
         text = self.explanations.get(key(function))
         if text is not None:
             panel.mount(*answer_entry(text))
+        for i, (question, answer) in enumerate(self.questions.get(key(function), [])):
+            if text is not None or i:
+                panel.mount(Rule(classes="separator"))
+            panel.mount(question_entry(question), *answer_entry(answer))
         panel.scroll_home(animate=False)
+
+    def add_entry(self, function: Function, *widgets) -> None:
+        if function != self.current:
+            return
+        panel = self.query_one("#history", VerticalScroll)
+        panel.mount(*widgets)
+        panel.scroll_end(animate=False)
 
     def explain_selected(self) -> None:
         function = self.current
@@ -251,12 +275,46 @@ class CodeBuddyApp(App):
             rest_view.index = 0
 
     @on(Input.Submitted, "#question")
-    def ask(self, event: Input.Submitted) -> None:
+    def submit_question(self, event: Input.Submitted) -> None:
         text = event.value.strip()
         if not text:
             return
+        function = self.current
+        if function is None:
+            self.notify("Select a function first", severity="warning")
+            return
         event.input.value = ""
-        panel = self.query_one("#history", VerticalScroll)
-        panel.mount(question_entry(text))
-        panel.scroll_end(animate=False)
+        event.input.disabled = True
+        self.answer(function, text)
+
+    @work
+    async def answer(self, function: Function, question: str) -> None:
+        k = key(function)
+        if self.query_one("#history", VerticalScroll).children:
+            self.add_entry(function, Rule(classes="separator"))
+        self.add_entry(function, question_entry(question))
+        self.notify(f"Answering about {function.name}...")
+        cwd = Path.cwd()
+        try:
+            text = await qa.ask(
+                cwd,
+                function,
+                self.explanations.get(k),
+                self.questions.get(k, []),
+                question,
+            )
+        except Exception as e:
+            self.add_entry(function, Static(f"error> {e}", classes="error"))
+            self.notify(f"Failed to answer about {function.name}", severity="error")
+        else:
+            self.questions.setdefault(k, []).append((question, text))
+            qa.save_questions(cwd, self.questions)
+            if function == self.current:
+                self.show_explanation(function)
+                self.query_one("#history", VerticalScroll).scroll_end(animate=False)
+            self.notify(f"Answered about {function.name}")
+        finally:
+            question_input = self.query_one("#question", Input)
+            question_input.disabled = False
+            question_input.focus()
 
