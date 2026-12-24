@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 
@@ -70,9 +69,7 @@ async def find_call_order(cwd: Path, functions: list[Function]) -> list[int]:
 
 
 def order_path(cwd: Path) -> Path:
-    root = cwd.resolve()
-    digest = hashlib.sha1(str(root).encode("utf-8")).hexdigest()[:8]
-    return config.ORDERS_DIR / f"{root.name}-{digest}.json"
+    return config.project_file(config.ORDERS_DIR, cwd)
 
 
 def save_order(cwd: Path, ordered: list[Function]) -> None:
