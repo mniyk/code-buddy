@@ -5,7 +5,7 @@ Screen { background: black; color: white; }
 #left { width: 36; border-right: solid #722f37; background: black; }
 #right { width: 1fr; background: black; }
 
-#functions-title, #rest-title, #source-title, #history-title {
+#tree-title, #source-title, #history-title {
     width: 100%;
     padding: 0 1;
     margin-bottom: 1;
@@ -13,17 +13,24 @@ Screen { background: black; color: white; }
     background: black;
     color: white;
 }
-#functions-title, #source-title { margin: 1 0 1 0; }
-#rest-title, #history-title { border-top: solid #722f37; }
+#tree-title, #source-title { margin: 1 0 1 0; }
+#history-title { border-top: solid #722f37; }
 
-#functions, #rest { height: 1fr; background: black; color: white; background-tint: 0%; }
-#functions > ListItem, #rest > ListItem { padding: 0 1; background: black; color: white; }
-#functions > ListItem.-highlight,
-#functions:focus > ListItem.-highlight,
-#rest > ListItem.-highlight,
-#rest:focus > ListItem.-highlight { background: black; color: #722f37; text-style: bold; }
+#tree { height: 1fr; background: black; color: white; background-tint: 0%; }
+#tree:focus { background-tint: 0%; }
+#tree > .tree--guides,
+#tree > .tree--guides-hover,
+#tree > .tree--guides-selected,
+#tree:focus > .tree--guides,
+#tree:focus > .tree--guides-hover,
+#tree:focus > .tree--guides-selected { color: #722f37; }
+#tree > .tree--cursor,
+#tree:focus > .tree--cursor { background: black; color: #722f37; text-style: bold; }
+#tree > .tree--highlight-line,
+#tree:focus > .tree--highlight-line { background: black; }
 
-#source { height: 1fr; padding: 0 1; background: black; color: white; }
+#source { height: 1fr; border: none; padding: 0; background: black; }
+#source:focus { border: none; background-tint: 0%; }
 
 #history { height: 1fr; padding: 0 1; background: black; color: white; }
 .entry { margin-bottom: 1; background: black; color: white; }
@@ -48,7 +55,7 @@ Screen { background: black; color: white; }
 #question { dock: bottom; background: black; color: white; border: solid #722f37; }
 #question:focus { background: black; border: solid #722f37; background-tint: 0%; }
 
-#functions, #rest, #source, #history {
+#tree, #source, #history {
     scrollbar-background: black;
     scrollbar-background-hover: black;
     scrollbar-background-active: black;

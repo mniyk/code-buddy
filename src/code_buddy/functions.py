@@ -1,4 +1,3 @@
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,8 +19,6 @@ LANGUAGES = {
     ".rs": Language(tree_sitter_rust.language()),
 }
 
-SKIP_DIRS = {"node_modules", "target", "venv", "__pycache__", "dist", "build"}
-
 FUNCTION_TYPES = {
     "function_definition",
     "function_declaration",
@@ -41,40 +38,35 @@ WRAPPER_TYPES = {"decorated_definition", "lexical_declaration", "variable_declar
 
 
 @dataclass(frozen=True)
-class Function:
-    id: int
-    name: str
+class Target:
+    """Lines to explain or ask about. name is set when the lines are a function."""
+
     file: str
     start: int
     end: int
+    name: str | None = None
+
+    @property
+    def label(self) -> str:
+        place = f"{self.file}:{self.start}-{self.end}"
+        return f"{place} {self.name}" if self.name else place
 
 
-def find_functions(root: Path) -> list[Function]:
-    """Find the functions in the supported files under root, numbered from 1."""
-    found: list[tuple[str, str, int, int]] = []
-    for path in source_files(root):
-        language = LANGUAGES[path.suffix]
-        try:
-            tree = Parser(language).parse(path.read_bytes())
-        except OSError:
-            continue
-        file = path.relative_to(root).as_posix()
-        for name, start, end in walk(tree.root_node, []):
-            found.append((name, file, start, end))
-    return [Function(i, *f) for i, f in enumerate(found, start=1)]
-
-
-def source_files(root: Path) -> list[Path]:
-    files = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(
-            d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS
-        )
-        for name in sorted(filenames):
-            path = Path(dirpath) / name
-            if path.suffix in LANGUAGES:
-                files.append(path)
-    return files
+def function_at(root: Path, file: str, line: int) -> Target | None:
+    """Return the innermost function in file that contains line, or None."""
+    path = root / file
+    language = LANGUAGES.get(path.suffix)
+    if language is None:
+        return None
+    try:
+        tree = Parser(language).parse(path.read_bytes())
+    except OSError:
+        return None
+    found = [f for f in walk(tree.root_node, []) if f[1] <= line <= f[2]]
+    if not found:
+        return None
+    name, start, end = min(found, key=lambda f: f[2] - f[1])
+    return Target(file, start, end, name)
 
 
 def walk(node: Node, scope: list[str]) -> list[tuple[str, int, int]]:

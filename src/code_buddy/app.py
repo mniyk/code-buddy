@@ -1,29 +1,73 @@
-import asyncio
+import dataclasses
 from pathlib import Path
 
-from rich.syntax import Syntax
+import textual
+import tree_sitter_typescript
+from rich.style import Style
 from rich.text import Text
 from textual import on, work
+from textual._text_area_theme import TextAreaTheme
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Offset
 from textual.widgets import (
+    DirectoryTree,
     Footer,
     Input,
     Label,
-    ListItem,
-    ListView,
     Markdown,
     Rule,
     Static,
+    TextArea,
 )
+from textual.widgets._text_area import LanguageDoesNotExist
+from tree_sitter import Language
 
-from code_buddy import qa
+from code_buddy import notes, qa
+from code_buddy.explain import explain
+from code_buddy.functions import Target, function_at
 
-from code_buddy.explain import explain, key, load_explanations, save_explanations
-from code_buddy.functions import Function, find_functions
-from code_buddy.order import find_call_order, load_order, save_order
+SKIP_DIRS = {"node_modules", "target", "venv", "__pycache__", "dist", "build"}
+
+TEXT_AREA_LANGUAGES = {
+    ".py": "python",
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".jsx": "javascript",
+    ".ts": "typescript",
+    ".tsx": "tsx",
+    ".rs": "rust",
+    ".md": "markdown",
+    ".json": "json",
+    ".toml": "toml",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".css": "css",
+    ".html": "html",
+    ".sh": "bash",
+}
+
+
+def typescript_query() -> str:
+    """Textual has no TypeScript highlighting, so combine its JavaScript query with TypeScript's."""
+    javascript = Path(textual.__file__).parent / "tree-sitter" / "highlights" / "javascript.scm"
+    typescript = Path(tree_sitter_typescript.__file__).parent / "queries" / "highlights.scm"
+    return javascript.read_text(encoding="utf-8") + "\n" + typescript.read_text(encoding="utf-8")
+
+
+def black_theme() -> TextAreaTheme:
+    base = TextAreaTheme.get_builtin_theme("monokai")
+    return dataclasses.replace(
+        base,
+        name="code-buddy",
+        base_style=Style(color="#f8f8f2", bgcolor="#000000"),
+        gutter_style=Style(color="#888888", bgcolor="#000000"),
+        cursor_line_style=Style(bgcolor="#1a1a1a"),
+        cursor_line_gutter_style=Style(color="#ffffff", bgcolor="#1a1a1a"),
+        selection_style=Style(bgcolor="#4a1f25"),
+    )
 
 
 class ImeInput(Input):
@@ -66,8 +110,15 @@ class QuestionInput(ImeInput, inherit_bindings=False):
     ]
 
 
-def question_entry(question: str) -> Static:
-    return Static(Text.assemble(("you> ", "bold #722f37"), question), classes="entry")
+def explain_entry(target: Target) -> Static:
+    return Static(Text.assemble(("explain> ", "bold #722f37"), target.label), classes="entry")
+
+
+def question_entry(question: str, label: str) -> Static:
+    return Static(
+        Text.assemble(("you> ", "bold #722f37"), question, (f"  {label}", "#888888")),
+        classes="entry",
+    )
 
 
 def answer_entry(answer: str) -> list[Static | Markdown]:
@@ -77,44 +128,30 @@ def answer_entry(answer: str) -> list[Static | Markdown]:
     ]
 
 
-class FunctionList(ListView):
+def note_entries(note: dict) -> list:
+    if note["kind"] == "explain":
+        head = Static(
+            Text.assemble(("explain> ", "bold #722f37"), note["target"]), classes="entry"
+        )
+    else:
+        head = question_entry(note["question"], note["target"])
+    return [head, *answer_entry(note["answer"])]
+
+
+class CodeTree(DirectoryTree):
+    ICON_NODE = "▶ "
+    ICON_NODE_EXPANDED = "▼ "
+    ICON_FILE = "  "
+
+    def filter_paths(self, paths):
+        return [p for p in paths if not p.name.startswith(".") and p.name not in SKIP_DIRS]
+
+
+class SourceArea(TextArea):
     BINDINGS = [Binding("enter", "explain", "Explain")]
 
     def action_explain(self) -> None:
-        self.app.explain_selected()
-
-
-def function_item(function: Function, number: int | None = None) -> ListItem:
-    head = f"{number} {function.name}" if number is not None else function.name
-    return ListItem(
-        Label(
-            Text.assemble(
-                f"{head}\n",
-                (f"  {function.file}:{function.start}", "#888888"),
-            )
-        )
-    )
-
-
-LEXERS = {".mjs": "javascript", ".cjs": "javascript"}
-
-
-def source_view(cwd: Path, function: Function) -> Syntax | Text:
-    path = cwd / function.file
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return Text(f"Cannot read {function.file}", style="bold #722f37")
-    code = "\n".join(lines[function.start - 1 : function.end])
-    return Syntax(
-        code,
-        LEXERS.get(path.suffix) or Syntax.guess_lexer(str(path)),
-        theme="monokai",
-        line_numbers=True,
-        start_line=function.start,
-        word_wrap=True,
-        background_color="#000000",
-    )
+        self.app.explain_target()
 
 
 class CodeBuddyApp(App):
@@ -122,197 +159,158 @@ class CodeBuddyApp(App):
     CSS_PATH = "app.tcss"
 
     BINDINGS = [
-        Binding("ctrl+r", "reorder", "Reorder", priority=True),
         Binding("ctrl+q", "quit", "Quit", priority=True),
     ]
 
     def __init__(self) -> None:
         super().__init__()
-        self.ordered: list[Function] = []
-        self.rest: list[Function] = []
-        self.current: Function | None = None
-        self.explanations: dict[str, str] = {}
-        self.explaining: set[str] = set()
-        self.questions: dict[str, list[tuple[str, str]]] = {}
+        self.cwd = Path.cwd()
+        self.current_file: str | None = None
+        self.notes: dict[str, list[dict]] = {}
+        self.explaining: set[Target] = set()
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
             with Vertical(id="left"):
-                yield Label("Call Order", id="functions-title")
-                yield FunctionList(id="functions")
-                yield Label("Not in Order", id="rest-title")
-                yield FunctionList(id="rest", initial_index=None)
+                yield Label("Tree", id="tree-title")
+                yield CodeTree(self.cwd, id="tree")
             with Vertical(id="right"):
                 yield Label("Source", id="source-title")
-                with VerticalScroll(id="source"):
-                    yield Static(id="source-code")
+                yield SourceArea(
+                    id="source", read_only=True, show_line_numbers=True, soft_wrap=False
+                )
                 yield Label("Explanation", id="history-title")
                 yield VerticalScroll(id="history")
                 yield QuestionInput(placeholder="Question>", id="question")
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#question").focus()
-        self.explanations = load_explanations(Path.cwd())
-        self.questions = qa.load_questions(Path.cwd())
-        self.load_call_order()
-
-    def action_reorder(self) -> None:
-        self.load_call_order(reorder=True)
-
-    @work(exclusive=True)
-    async def load_call_order(self, reorder: bool = False) -> None:
-        cwd = Path.cwd()
-        functions = await asyncio.to_thread(find_functions, cwd)
-        if not functions:
-            self.notify("No functions found", severity="warning")
-            return
-        order = None if reorder else load_order(cwd, functions)
-        if order is not None:
-            await self.show_functions(functions, order)
-            self.notify("Loaded the saved order")
-            return
-        self.notify(f"Reading {len(functions)} functions...")
-        try:
-            order = await find_call_order(cwd, functions)
-        except Exception as e:
-            self.notify(f"Failed to order functions: {e}", severity="error")
-            if not reorder:
-                await self.show_functions(functions, [])
-            return
-        await self.show_functions(functions, order)
-        save_order(cwd, self.ordered)
-        self.notify(f"Ordered {len(self.ordered)} of {len(functions)} functions")
-
-    @on(ListView.Highlighted, "#functions")
-    def ordered_highlighted(self, event: ListView.Highlighted) -> None:
-        self.show_source(self.ordered, event.list_view.index)
-
-    @on(ListView.Highlighted, "#rest")
-    def rest_highlighted(self, event: ListView.Highlighted) -> None:
-        self.show_source(self.rest, event.list_view.index)
-
-    def show_source(self, functions: list[Function], index: int | None) -> None:
-        if index is None or not 0 <= index < len(functions):
-            return
-        function = functions[index]
-        self.current = function
-        self.show_explanation(function)
-        self.query_one("#source-title", Label).update(
-            f"Source  {function.file}:{function.start}-{function.end}"
+        source = self.query_one("#source", SourceArea)
+        query = typescript_query()
+        source.register_language(
+            "typescript", Language(tree_sitter_typescript.language_typescript()), query
         )
-        self.query_one("#source-code", Static).update(source_view(Path.cwd(), function))
-        self.query_one("#source", VerticalScroll).scroll_home(animate=False)
+        source.register_language("tsx", Language(tree_sitter_typescript.language_tsx()), query)
+        source.register_theme(black_theme())
+        source.theme = "code-buddy"
+        self.notes = notes.load_notes(self.cwd)
+        self.query_one("#tree", CodeTree).focus()
 
-    def show_explanation(self, function: Function) -> None:
+    @on(DirectoryTree.FileSelected, "#tree")
+    def open_file(self, event: DirectoryTree.FileSelected) -> None:
+        path = event.path
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            self.notify(f"Cannot open {path.name}: {e}", severity="error")
+            return
+        source = self.query_one("#source", SourceArea)
+        if b"\x00" in data:
+            source.load_text("(binary file)")
+            source.language = None
+        else:
+            source.load_text(data.decode("utf-8", errors="replace"))
+            try:
+                source.language = TEXT_AREA_LANGUAGES.get(path.suffix)
+            except LanguageDoesNotExist:
+                source.language = None
+        self.current_file = path.relative_to(self.cwd).as_posix()
+        self.query_one("#source-title", Label).update(f"Source  {self.current_file}")
+        self.show_notes()
+        source.focus()
+
+    def target(self) -> Target | None:
+        """Return the selected lines, or the function at the cursor, or None."""
+        if self.current_file is None:
+            return None
+        source = self.query_one("#source", SourceArea)
+        start, end = sorted([source.selection.start, source.selection.end])
+        if start != end:
+            last = end[0] if end[1] > 0 or end[0] == start[0] else end[0] - 1
+            return Target(self.current_file, start[0] + 1, last + 1)
+        return function_at(self.cwd, self.current_file, source.cursor_location[0] + 1)
+
+    def show_notes(self) -> None:
         panel = self.query_one("#history", VerticalScroll)
         panel.remove_children()
-        text = self.explanations.get(key(function))
-        if text is not None:
-            panel.mount(*answer_entry(text))
-        for i, (question, answer) in enumerate(self.questions.get(key(function), [])):
-            if text is not None or i:
+        for i, note in enumerate(self.notes.get(self.current_file, [])):
+            if i:
                 panel.mount(Rule(classes="separator"))
-            panel.mount(question_entry(question), *answer_entry(answer))
-        panel.scroll_home(animate=False)
+            panel.mount(*note_entries(note))
+        panel.scroll_end(animate=False)
 
-    def add_entry(self, function: Function, *widgets) -> None:
-        if function != self.current:
+    def add_entry(self, file: str, *widgets) -> None:
+        if file != self.current_file:
             return
         panel = self.query_one("#history", VerticalScroll)
         panel.mount(*widgets)
         panel.scroll_end(animate=False)
 
-    def explain_selected(self) -> None:
-        function = self.current
-        if function is None:
+    def add_note(self, file: str, note: dict) -> None:
+        self.notes.setdefault(file, []).append(note)
+        notes.save_notes(self.cwd, self.notes)
+        if file == self.current_file:
+            self.show_notes()
+
+    def explain_target(self) -> None:
+        target = self.target()
+        if target is None:
+            self.notify("Select lines or place the cursor in a function", severity="warning")
             return
-        k = key(function)
-        if k in self.explanations or k in self.explaining:
+        if target in self.explaining:
             return
-        self.explaining.add(k)
-        self.explain_function(function)
+        self.explaining.add(target)
+        self.explain_lines(target)
 
     @work
-    async def explain_function(self, function: Function) -> None:
-        number = before = after = None
-        if function in self.ordered:
-            i = self.ordered.index(function)
-            number = i + 1
-            before = self.ordered[i - 1] if i > 0 else None
-            after = self.ordered[i + 1] if i + 1 < len(self.ordered) else None
-        self.notify(f"Explaining {function.name}...")
-        cwd = Path.cwd()
+    async def explain_lines(self, target: Target) -> None:
+        self.start_entry(target.file, explain_entry(target))
+        self.notify(f"Explaining {target.label}...")
         try:
-            text = await explain(cwd, function, number, before, after)
+            text = await explain(self.cwd, target)
         except Exception as e:
-            self.notify(f"Failed to explain {function.name}: {e}", severity="error")
+            self.add_entry(target.file, Static(f"error> {e}", classes="error"))
+            self.notify(f"Failed to explain {target.label}", severity="error")
             return
         finally:
-            self.explaining.discard(key(function))
-        self.explanations[key(function)] = text
-        save_explanations(cwd, self.explanations)
-        if self.current == function:
-            self.show_explanation(function)
-        self.notify(f"Explained {function.name}")
+            self.explaining.discard(target)
+        self.add_note(target.file, {"kind": "explain", "target": target.label, "answer": text})
+        self.notify(f"Explained {target.label}")
 
-    async def show_functions(self, functions: list[Function], order: list[int]) -> None:
-        by_id = {f.id: f for f in functions}
-        chosen = set(order)
-        self.ordered = [by_id[i] for i in order]
-        self.rest = [f for f in functions if f.id not in chosen]
-        ordered_view = self.query_one("#functions", ListView)
-        rest_view = self.query_one("#rest", ListView)
-        await ordered_view.clear()
-        await rest_view.clear()
-        await ordered_view.extend(
-            [function_item(f, i) for i, f in enumerate(self.ordered, start=1)]
-        )
-        await rest_view.extend([function_item(f) for f in self.rest])
-        if self.ordered:
-            ordered_view.index = 0
-        elif self.rest:
-            rest_view.index = 0
+    def start_entry(self, file: str, head: Static) -> None:
+        if file == self.current_file and self.query_one("#history", VerticalScroll).children:
+            self.add_entry(file, Rule(classes="separator"))
+        self.add_entry(file, head)
 
     @on(Input.Submitted, "#question")
     def submit_question(self, event: Input.Submitted) -> None:
         text = event.value.strip()
         if not text:
             return
-        function = self.current
-        if function is None:
-            self.notify("Select a function first", severity="warning")
+        target = self.target()
+        if target is None:
+            self.notify("Select lines or place the cursor in a function", severity="warning")
             return
         event.input.value = ""
         event.input.disabled = True
-        self.answer(function, text)
+        self.answer(target, text)
 
     @work
-    async def answer(self, function: Function, question: str) -> None:
-        k = key(function)
-        if self.query_one("#history", VerticalScroll).children:
-            self.add_entry(function, Rule(classes="separator"))
-        self.add_entry(function, question_entry(question))
-        self.notify(f"Answering about {function.name}...")
-        cwd = Path.cwd()
+    async def answer(self, target: Target, question: str) -> None:
+        self.start_entry(target.file, question_entry(question, target.label))
+        self.notify(f"Answering about {target.label}...")
+        history = self.notes.get(target.file, [])
         try:
-            text = await qa.ask(
-                cwd,
-                function,
-                self.explanations.get(k),
-                self.questions.get(k, []),
-                question,
-            )
+            text = await qa.ask(self.cwd, target, history, question)
         except Exception as e:
-            self.add_entry(function, Static(f"error> {e}", classes="error"))
-            self.notify(f"Failed to answer about {function.name}", severity="error")
+            self.add_entry(target.file, Static(f"error> {e}", classes="error"))
+            self.notify(f"Failed to answer about {target.label}", severity="error")
         else:
-            self.questions.setdefault(k, []).append((question, text))
-            qa.save_questions(cwd, self.questions)
-            if function == self.current:
-                self.show_explanation(function)
-                self.query_one("#history", VerticalScroll).scroll_end(animate=False)
-            self.notify(f"Answered about {function.name}")
+            self.add_note(
+                target.file,
+                {"kind": "question", "target": target.label, "question": question, "answer": text},
+            )
+            self.notify(f"Answered about {target.label}")
         finally:
             question_input = self.query_one("#question", Input)
             question_input.disabled = False
