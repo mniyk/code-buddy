@@ -1,0 +1,45 @@
+Screen { background: black; color: white; }
+
+#body { height: 1fr; background: black; }
+
+#left { width: 36; border-right: solid #722f37; background: black; }
+#right { width: 1fr; background: black; }
+
+#functions-title, #source-title, #history-title {
+    width: 100%;
+    padding: 0 1;
+    margin-bottom: 1;
+    text-style: bold;
+    background: black;
+    color: white;
+}
+#functions-title, #source-title { margin: 1 0 1 0; }
+#history-title { border-top: solid #722f37; }
+
+#functions { height: 1fr; background: black; color: white; background-tint: 0%; }
+#functions > ListItem { background: black; color: white; }
+#functions > ListItem.-highlight,
+#functions:focus > ListItem.-highlight { background: black; color: #722f37; text-style: bold; }
+
+#source { height: 1fr; padding: 0 1; background: black; color: white; }
+
+#history { height: 1fr; padding: 0 1; background: black; color: white; }
+.entry { margin-bottom: 1; background: black; color: white; }
+
+#question { dock: bottom; background: black; color: white; border: solid #722f37; }
+#question:focus { background: black; border: solid #722f37; background-tint: 0%; }
+
+#functions, #source, #history {
+    scrollbar-background: black;
+    scrollbar-background-hover: black;
+    scrollbar-background-active: black;
+    scrollbar-color: #722f37;
+    scrollbar-color-hover: #722f37;
+    scrollbar-color-active: #722f37;
+}
+
+Footer { background: black; color: white; }
+Footer FooterKey { background: black; color: white; }
+Footer FooterKey .footer-key--key { background: black; color: #722f37; text-style: bold; }
+Footer FooterKey .footer-key--description { background: black; color: white; }
+
