@@ -1,6 +1,7 @@
 import asyncio
 from pathlib import Path
 
+from rich.syntax import Syntax
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -69,6 +70,27 @@ def function_item(function: Function, number: int | None = None) -> ListItem:
     )
 
 
+LEXERS = {".mjs": "javascript", ".cjs": "javascript"}
+
+
+def source_view(cwd: Path, function: Function) -> Syntax | Text:
+    path = cwd / function.file
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return Text(f"Cannot read {function.file}", style="bold #722f37")
+    code = "\n".join(lines[function.start - 1 : function.end])
+    return Syntax(
+        code,
+        LEXERS.get(path.suffix) or Syntax.guess_lexer(str(path)),
+        theme="monokai",
+        line_numbers=True,
+        start_line=function.start,
+        word_wrap=True,
+        background_color="#000000",
+    )
+
+
 class CodeBuddyApp(App):
     TITLE = "code-buddy"
     CSS_PATH = "app.tcss"
@@ -89,10 +111,11 @@ class CodeBuddyApp(App):
                 yield Label("Call Order", id="functions-title")
                 yield ListView(id="functions")
                 yield Label("Not in Order", id="rest-title")
-                yield ListView(id="rest")
+                yield ListView(id="rest", initial_index=None)
             with Vertical(id="right"):
                 yield Label("Source", id="source-title")
-                yield VerticalScroll(id="source")
+                with VerticalScroll(id="source"):
+                    yield Static(id="source-code")
                 yield Label("Explanation", id="history-title")
                 yield VerticalScroll(id="history")
                 yield QuestionInput(placeholder="Question>", id="question")
@@ -129,6 +152,24 @@ class CodeBuddyApp(App):
         save_order(cwd, self.ordered)
         self.notify(f"Ordered {len(self.ordered)} of {len(functions)} functions")
 
+    @on(ListView.Highlighted, "#functions")
+    def ordered_highlighted(self, event: ListView.Highlighted) -> None:
+        self.show_source(self.ordered, event.list_view.index)
+
+    @on(ListView.Highlighted, "#rest")
+    def rest_highlighted(self, event: ListView.Highlighted) -> None:
+        self.show_source(self.rest, event.list_view.index)
+
+    def show_source(self, functions: list[Function], index: int | None) -> None:
+        if index is None or not 0 <= index < len(functions):
+            return
+        function = functions[index]
+        self.query_one("#source-title", Label).update(
+            f"Source  {function.file}:{function.start}-{function.end}"
+        )
+        self.query_one("#source-code", Static).update(source_view(Path.cwd(), function))
+        self.query_one("#source", VerticalScroll).scroll_home(animate=False)
+
     async def show_functions(self, functions: list[Function], order: list[int]) -> None:
         by_id = {f.id: f for f in functions}
         chosen = set(order)
@@ -142,6 +183,10 @@ class CodeBuddyApp(App):
             [function_item(f, i) for i, f in enumerate(self.ordered, start=1)]
         )
         await rest_view.extend([function_item(f) for f in self.rest])
+        if self.ordered:
+            ordered_view.index = 0
+        elif self.rest:
+            rest_view.index = 0
 
     @on(Input.Submitted, "#question")
     def ask(self, event: Input.Submitted) -> None:
