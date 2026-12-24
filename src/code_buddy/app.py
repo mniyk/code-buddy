@@ -1,10 +1,16 @@
+import asyncio
+from pathlib import Path
+
 from rich.text import Text
-from textual import on
+from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Offset
-from textual.widgets import Footer, Input, Label, ListView, Static
+from textual.widgets import Footer, Input, Label, ListItem, ListView, Static
+
+from code_buddy.functions import Function, find_functions
+from code_buddy.order import find_call_order, load_order, save_order
 
 
 class ImeInput(Input):
@@ -51,19 +57,39 @@ def question_entry(question: str) -> Static:
     return Static(Text.assemble(("you> ", "bold #722f37"), question), classes="entry")
 
 
+def function_item(function: Function, number: int | None = None) -> ListItem:
+    head = f"{number} {function.name}" if number is not None else function.name
+    return ListItem(
+        Label(
+            Text.assemble(
+                f"{head}\n",
+                (f"  {function.file}:{function.start}", "#888888"),
+            )
+        )
+    )
+
+
 class CodeBuddyApp(App):
     TITLE = "code-buddy"
     CSS_PATH = "app.tcss"
 
     BINDINGS = [
+        Binding("ctrl+r", "reorder", "Reorder", priority=True),
         Binding("ctrl+q", "quit", "Quit", priority=True),
     ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ordered: list[Function] = []
+        self.rest: list[Function] = []
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
             with Vertical(id="left"):
                 yield Label("Call Order", id="functions-title")
                 yield ListView(id="functions")
+                yield Label("Not in Order", id="rest-title")
+                yield ListView(id="rest")
             with Vertical(id="right"):
                 yield Label("Source", id="source-title")
                 yield VerticalScroll(id="source")
@@ -74,6 +100,48 @@ class CodeBuddyApp(App):
 
     def on_mount(self) -> None:
         self.query_one("#question").focus()
+        self.load_call_order()
+
+    def action_reorder(self) -> None:
+        self.load_call_order(reorder=True)
+
+    @work(exclusive=True)
+    async def load_call_order(self, reorder: bool = False) -> None:
+        cwd = Path.cwd()
+        functions = await asyncio.to_thread(find_functions, cwd)
+        if not functions:
+            self.notify("No functions found", severity="warning")
+            return
+        order = None if reorder else load_order(cwd, functions)
+        if order is not None:
+            await self.show_functions(functions, order)
+            self.notify("Loaded the saved order")
+            return
+        self.notify(f"Reading {len(functions)} functions...")
+        try:
+            order = await find_call_order(cwd, functions)
+        except Exception as e:
+            self.notify(f"Failed to order functions: {e}", severity="error")
+            if not reorder:
+                await self.show_functions(functions, [])
+            return
+        await self.show_functions(functions, order)
+        save_order(cwd, self.ordered)
+        self.notify(f"Ordered {len(self.ordered)} of {len(functions)} functions")
+
+    async def show_functions(self, functions: list[Function], order: list[int]) -> None:
+        by_id = {f.id: f for f in functions}
+        chosen = set(order)
+        self.ordered = [by_id[i] for i in order]
+        self.rest = [f for f in functions if f.id not in chosen]
+        ordered_view = self.query_one("#functions", ListView)
+        rest_view = self.query_one("#rest", ListView)
+        await ordered_view.clear()
+        await rest_view.clear()
+        await ordered_view.extend(
+            [function_item(f, i) for i, f in enumerate(self.ordered, start=1)]
+        )
+        await rest_view.extend([function_item(f) for f in self.rest])
 
     @on(Input.Submitted, "#question")
     def ask(self, event: Input.Submitted) -> None:
