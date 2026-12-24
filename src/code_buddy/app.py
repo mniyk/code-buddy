@@ -8,8 +8,9 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Offset
-from textual.widgets import Footer, Input, Label, ListItem, ListView, Static
+from textual.widgets import Footer, Input, Label, ListItem, ListView, Markdown, Static
 
+from code_buddy.explain import explain, key, load_explanations, save_explanations
 from code_buddy.functions import Function, find_functions
 from code_buddy.order import find_call_order, load_order, save_order
 
@@ -58,6 +59,20 @@ def question_entry(question: str) -> Static:
     return Static(Text.assemble(("you> ", "bold #722f37"), question), classes="entry")
 
 
+def answer_entry(answer: str) -> list[Static | Markdown]:
+    return [
+        Static(Text("claude>", style="bold #3f7a5a")),
+        Markdown(answer, classes="answer", open_links=False),
+    ]
+
+
+class FunctionList(ListView):
+    BINDINGS = [Binding("enter", "explain", "Explain")]
+
+    def action_explain(self) -> None:
+        self.app.explain_selected()
+
+
 def function_item(function: Function, number: int | None = None) -> ListItem:
     head = f"{number} {function.name}" if number is not None else function.name
     return ListItem(
@@ -104,14 +119,17 @@ class CodeBuddyApp(App):
         super().__init__()
         self.ordered: list[Function] = []
         self.rest: list[Function] = []
+        self.current: Function | None = None
+        self.explanations: dict[str, str] = {}
+        self.explaining: set[str] = set()
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
             with Vertical(id="left"):
                 yield Label("Call Order", id="functions-title")
-                yield ListView(id="functions")
+                yield FunctionList(id="functions")
                 yield Label("Not in Order", id="rest-title")
-                yield ListView(id="rest", initial_index=None)
+                yield FunctionList(id="rest", initial_index=None)
             with Vertical(id="right"):
                 yield Label("Source", id="source-title")
                 with VerticalScroll(id="source"):
@@ -123,6 +141,7 @@ class CodeBuddyApp(App):
 
     def on_mount(self) -> None:
         self.query_one("#question").focus()
+        self.explanations = load_explanations(Path.cwd())
         self.load_call_order()
 
     def action_reorder(self) -> None:
@@ -164,11 +183,54 @@ class CodeBuddyApp(App):
         if index is None or not 0 <= index < len(functions):
             return
         function = functions[index]
+        self.current = function
+        self.show_explanation(function)
         self.query_one("#source-title", Label).update(
             f"Source  {function.file}:{function.start}-{function.end}"
         )
         self.query_one("#source-code", Static).update(source_view(Path.cwd(), function))
         self.query_one("#source", VerticalScroll).scroll_home(animate=False)
+
+    def show_explanation(self, function: Function) -> None:
+        panel = self.query_one("#history", VerticalScroll)
+        panel.remove_children()
+        text = self.explanations.get(key(function))
+        if text is not None:
+            panel.mount(*answer_entry(text))
+        panel.scroll_home(animate=False)
+
+    def explain_selected(self) -> None:
+        function = self.current
+        if function is None:
+            return
+        k = key(function)
+        if k in self.explanations or k in self.explaining:
+            return
+        self.explaining.add(k)
+        self.explain_function(function)
+
+    @work
+    async def explain_function(self, function: Function) -> None:
+        number = before = after = None
+        if function in self.ordered:
+            i = self.ordered.index(function)
+            number = i + 1
+            before = self.ordered[i - 1] if i > 0 else None
+            after = self.ordered[i + 1] if i + 1 < len(self.ordered) else None
+        self.notify(f"Explaining {function.name}...")
+        cwd = Path.cwd()
+        try:
+            text = await explain(cwd, function, number, before, after)
+        except Exception as e:
+            self.notify(f"Failed to explain {function.name}: {e}", severity="error")
+            return
+        finally:
+            self.explaining.discard(key(function))
+        self.explanations[key(function)] = text
+        save_explanations(cwd, self.explanations)
+        if self.current == function:
+            self.show_explanation(function)
+        self.notify(f"Explained {function.name}")
 
     async def show_functions(self, functions: list[Function], order: list[int]) -> None:
         by_id = {f.id: f for f in functions}
