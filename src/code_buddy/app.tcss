@@ -5,7 +5,7 @@ Screen { background: black; color: white; }
 #left { width: 36; border-right: solid #722f37; background: black; }
 #right { width: 1fr; background: black; }
 
-#functions-title, #source-title, #history-title {
+#functions-title, #rest-title, #source-title, #history-title {
     width: 100%;
     padding: 0 1;
     margin-bottom: 1;
@@ -14,12 +14,14 @@ Screen { background: black; color: white; }
     color: white;
 }
 #functions-title, #source-title { margin: 1 0 1 0; }
-#history-title { border-top: solid #722f37; }
+#rest-title, #history-title { border-top: solid #722f37; }
 
-#functions { height: 1fr; background: black; color: white; background-tint: 0%; }
-#functions > ListItem { background: black; color: white; }
+#functions, #rest { height: 1fr; background: black; color: white; background-tint: 0%; }
+#functions > ListItem, #rest > ListItem { padding: 0 1; background: black; color: white; }
 #functions > ListItem.-highlight,
-#functions:focus > ListItem.-highlight { background: black; color: #722f37; text-style: bold; }
+#functions:focus > ListItem.-highlight,
+#rest > ListItem.-highlight,
+#rest:focus > ListItem.-highlight { background: black; color: #722f37; text-style: bold; }
 
 #source { height: 1fr; padding: 0 1; background: black; color: white; }
 
@@ -29,7 +31,7 @@ Screen { background: black; color: white; }
 #question { dock: bottom; background: black; color: white; border: solid #722f37; }
 #question:focus { background: black; border: solid #722f37; background-tint: 0%; }
 
-#functions, #source, #history {
+#functions, #rest, #source, #history {
     scrollbar-background: black;
     scrollbar-background-hover: black;
     scrollbar-background-active: black;
